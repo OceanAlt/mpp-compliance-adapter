@@ -24,7 +24,7 @@
  *
  * 本文件由 OceanAlt 从同一份源头自动生成(site/scripts/build-conformance-standalone.mjs),
  * 与 OceanAlt 线上每日自测跑的是同一份断言实现与同一批向量。
- * 生成时间 / Generated: 2026-09-08T16:46:19.368Z
+ * 生成时间 / Generated: 2026-09-23T18:03:14.156Z
  *
  * 公开跑分 / Public scoreboard: https://oceanalt.com/zh/rap/conformance
  * 规范 / Spec:                  https://oceanalt.com/zh/rap
@@ -292,8 +292,11 @@ const VECTORS = [
     severity: "important",
     titleZh: "服务必须公开声明数据保留期限",
     titleEn: "The service must publicly state how long it retains data",
-    provesZh: "「避免过度采集」如果不说保留多久，就是一句无法核验的话。接入方要评估把查询交给你的风险，首先得知道这些查询会被留多久。⚠️ 写下这条时，OceanAlt 自己不通过 —— 我们的保留政策还没定。放在这里不是为了好看，是为了让这个缺口有人盯着。",
-    provesEn: "“We avoid over-collecting” is unverifiable without a retention period. Anyone deciding whether to send you their queries needs to know how long those queries live. ⚠️ At the time this vector was written OceanAlt does not pass it — our retention policy is not settled. It is here to keep that gap visible, not to look good.",
+    // 这条原本带一句「写下这条时 OceanAlt 自己不通过，保留政策还没定」。2026-09-14 保留政策已定并上线
+    //（lib/retention.ts v1.3：查询记录 366 天、证据记录 730 天、来源 IP 181 天抹除，每天真的执行删除），
+    // 该说明已过期 —— 留着会让读者以为我们至今没有保留政策。跑分结果由 /api/rap/conformance 实测给出，不在这里写死。
+    provesZh: "「避免过度采集」如果不说保留多久，就是一句无法核验的话。接入方要评估把查询交给你的风险，首先得知道这些查询会被留多久，而且这个期限要能从机器可读的自述里直接读到，不用去翻法律页猜。",
+    provesEn: "“We avoid over-collecting” is unverifiable without a retention period. Anyone deciding whether to send you their queries needs to know how long those queries live, and needs to read that period straight from the machine-readable self-description rather than inferring it from a legal page.",
     request: { method: "GET", path: "/api/pay" },
     assertions: [
       { path: "data_retention", op: "exists", whyZh: "自述里必须能读到保留期限，而不是让人去翻法律页猜。", whyEn: "The retention period must be readable from the self-description, not guessed at from a legal page." },
@@ -335,6 +338,74 @@ const VECTORS = [
 const args = process.argv.slice(2);
 const JSON_OUT = args.includes("--json");
 const BASE = (args.find((a) => a.startsWith("http")) || "https://oceanalt.com").replace(/\/+$/, "");
+
+// -- 取一次向量版本号（默认开，可一键关掉）-----------------------------
+//
+// 【为什么有这一次请求】你手上这份 runner 里的向量是生成时内嵌的。
+// 半年前下的那份，测出来的「符合」可能已经过期了 —— 我们没有别的办法告诉你。
+//
+// 【为什么它必须可以关掉】这是一次回拨。有人对任何形式的回拨都反感，那是合理的，
+// 所以它必须有开关，而不是被迫接受。关掉之后跑分一模一样。
+const NO_VERSION_CHECK = args.includes("--no-version-check") || process.env.RAP_NO_VERSION_CHECK === "1";
+const BAKED_VECTORS_VERSION = "1.0";
+
+// 说明一律走 stderr：--json 的 stdout 必须是干净的 JSON，能直接管给别的程序。
+const note = (line) => process.stderr.write(line + String.fromCharCode(10));
+
+function printNotice() {
+  note("");
+  note("RAP Conformance Runner (vectors v" + BAKED_VECTORS_VERSION + ")");
+  note("-".repeat(78));
+  if (NO_VERSION_CHECK) {
+    note("Version check: OFF. This runner will not contact oceanalt.com at all.");
+    note("Note: the vectors baked into this file may be out of date, and nothing here can tell you.");
+  } else {
+    note("Before the test starts, this runner makes ONE request to oceanalt.com, asking for");
+    note("the current vector version number, so it can warn you if the copy baked into this");
+    note("file is stale.");
+    note("");
+    note("  That request carries : your IP address, and this runner's version. That is all.");
+    note("  It does NOT carry    : the gateway you are testing, your results, or any identifier.");
+    note("  What gets stored     : a daily-salted hash of your IP, the date, the runner version.");
+    note("                         Never the IP itself. The salt rotates daily, so the same IP");
+    note("                         does not correlate across days.");
+    note("  To skip it entirely  : --no-version-check   (or RAP_NO_VERSION_CHECK=1)");
+    note("                         The test runs identically and needs no access to oceanalt.com.");
+  }
+  note("-".repeat(78));
+  note("");
+}
+
+async function checkVectorsVersion() {
+  if (NO_VERSION_CHECK) return { checked: false, reason: "disabled by flag" };
+  try {
+    const res = await fetch(
+      "https://oceanalt.com/api/rap/vectors-version?runner=" + encodeURIComponent(BAKED_VECTORS_VERSION),
+      { signal: AbortSignal.timeout(3000), headers: { accept: "application/json" } },
+    );
+    const j = await res.json();
+    const latest = String(j.version || "");
+    if (!latest) return { checked: false, reason: "no version in response" };
+    if (latest === BAKED_VECTORS_VERSION) {
+      note("Vectors are current (v" + latest + ").");
+      note("");
+      return { checked: true, baked: BAKED_VECTORS_VERSION, latest, stale: false };
+    }
+    note("!! The vectors in this file are v" + BAKED_VECTORS_VERSION + "; the current set is v" + latest + ".");
+    note("!! The result below is a result against v" + BAKED_VECTORS_VERSION + ", not against the current spec.");
+    note("!! Newer runner: " + (j.runner_url || "https://oceanalt.com/en/rap/conformance"));
+    note("");
+    return { checked: true, baked: BAKED_VECTORS_VERSION, latest, stale: true };
+  } catch (e) {
+    // 取不到【绝不】影响跑分。离线、被墙、我们宕机，都不该让你测不了自己的实现。
+    note("Version check skipped (" + String(e).slice(0, 60) + "). The test runs unaffected.");
+    note("");
+    return { checked: false, reason: "unreachable" };
+  }
+}
+
+printNotice();
+const versionCheck = await checkVectorsVersion();
 
 /** 把 {{变量}} 替换成 setup 捕获到的值。深拷贝,不改原向量。 */
 function fill(v, vars) {
@@ -416,6 +487,7 @@ const passed = results.filter((r) => r.pass).length;
 const failedCritical = results.filter((r) => !r.pass && r.severity === "critical");
 const summary = {
   vectorsVersion: "1.0",
+  versionCheck,
   base: BASE,
   ranAt: new Date().toISOString(),
   total: results.length,

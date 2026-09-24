@@ -71,6 +71,8 @@ node rap-conformance.mjs https://... --json        # machine-readable output
 
 Node 18+, no dependencies, nothing to install. Exit code is non-zero when a `critical` vector fails, so it works as a CI gate.
 
+Before the test starts, the runner makes **one** request to oceanalt.com, asking for the current vector version number so it can warn you when the copy baked into your file has gone stale. That request carries your IP and the runner version, and nothing else: not the gateway you are testing, not a single result, no identifier. What gets stored is a hash of your IP salted with a key that rotates daily, so the same IP does not correlate across days. Skip it with `--no-version-check` (or `RAP_NO_VERSION_CHECK=1`) and the test runs identically, offline.
+
 "Conformant" has exactly one definition: every `critical` vector passes. `important` failures are listed in full but do not void conformance.
 
 This is the same assertion implementation and the same vectors OceanAlt runs against itself daily; the published scoreboard, including anything we fail, is at https://oceanalt.com/en/rap/conformance. A suite that always gives itself full marks is worth less than no suite at all — as a sanity check, run it against a site that implements nothing (`node rap-conformance.mjs https://example.com`) and it should fail most vectors.
