@@ -518,5 +518,6 @@ if (JSON_OUT) {
   console.log(`${passed}/${results.length} passed; ${failedCritical.length} critical failure(s) → ${summary.conformant ? "CONFORMANT with RAP v1.0" : "NOT conformant (critical failures)"}`);
 }
 
-// critical 有失败就非零退出 —— 可以直接当 CI 门禁用
-process.exit(failedCritical.length ? 1 : 0);
+// critical 有失败就非零退出 —— 可以直接当 CI 门禁用。
+// 用 exitCode 而不是 process.exit():输出接到管道时 process.exit 会在写完之前退出，--json 会被截断。
+process.exitCode = failedCritical.length ? 1 : 0;
