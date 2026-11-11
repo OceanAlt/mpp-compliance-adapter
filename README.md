@@ -38,26 +38,33 @@ export const GET = complianceGate(mppx.charge({ amount: "0.1" })(handler), {
 
 ## Quickstart — the one call to make before you pay
 
-`quickstart.mjs` is the smallest useful integration: Node 18+, no dependencies, no API key, no signup.
+`quickstart.mjs` is the smallest useful integration: Node 18+, no dependencies, no API key, no signup. It prints a decision and moves no funds.
 
 ```bash
-node quickstart.mjs                       # runs two sample addresses
-node quickstart.mjs 0xYourPayeeAddress
+node quickstart.mjs                                # runs two sample addresses
+node quickstart.mjs 0xYourPayeeAddress [network]   # exit code 0 only when it would pay
 ```
 
-It shows the call an agent should make *before* it moves money, and how to branch on the answer:
+It shows the call an agent should make *before* it moves money, and the one rule for acting on the answer. To use it in your own code, import the two tested functions instead of rewriting them:
 
 ```js
-const r = await fetch(`https://oceanalt.com/api/risk?addr=${address}&network=ethereum`).then(x => x.json());
-if (r.blocked || r.verdict === "risky") return refuse(r.signals[0]);
-if (r.verdict === "caution")            return humanReview(r);
-// clear — but "clear" means we found nothing in the data we hold, not that it is safe.
-// Keep enforcing your own mandate: per-payment cap, daily cap, payee allowlist.
+import { check, shouldPay } from "./quickstart.mjs";
+
+// check() rejects on an HTTP error, a network failure or a timeout (8 s); treat that as no answer.
+const r = await check(address, { network }).catch(() => null);
+if (shouldPay(r).pay) {
+  // decision is "allow" and allow is true: this payee passed the check.
+  // It does not approve the whole payment: keep enforcing your own limits
+  // (amount, daily cap, payee allowlist, network, purpose).
+} else {
+  // review, decline, a missing or conflicting answer, an HTTP error or a timeout: do not pay.
+  // shouldPay(r).why says why; r?.reason_code and r?.signal_keys help route a review.
+}
 ```
 
-Branch on `signal_keys`, not on the prose. The sentences are localised (`&lang=zh` returns Chinese); the keys are not. Code that greps English strings breaks the day someone flips the language.
+Pass the network you will actually pay on. `reason_code` and `signal_keys` are language-independent; the prose is localised (`&lang=zh` returns Chinese), so do not branch on the sentences.
 
-Fail closed: anything not positively cleared is not paid. A screening call that fails open is theatre.
+Fail closed: anything not positively cleared is not paid. A check that fails open is theatre.
 
 ## RAP conformance test suite
 

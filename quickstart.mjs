@@ -2,81 +2,84 @@
 /**
  * Ask before you pay — the smallest useful integration.
  * ===========================================================================
- * Node 18+. No dependencies. No API key. No signup. Run it:
+ * Node 18+ (built-in fetch). No dependencies. No API key. No signup. Run it:
  *
- *   node quickstart.mjs
- *   node quickstart.mjs 0xSomePayeeAddress
+ *   node quickstart.mjs                              # two sample addresses
+ *   node quickstart.mjs 0xSomePayeeAddress [network]
  *
- * What this shows: the one call an agent should make *before* it moves money,
- * and how to branch on the answer without parsing prose.
+ * Decision only — this script moves no funds. It prints what your agent
+ * should do. With one address, the exit code is 0 only when the answer is
+ * "would pay", and 1 otherwise.
  *
- * Why branch on `signal_keys` and not on the human sentences: the prose is
- * localised (add `&lang=zh` and it comes back in Chinese). The keys are not.
- * Code that greps English strings breaks the day someone flips the language.
+ * The rule: continue only when the response is an object with
+ * decision === "allow" and allow === true. Treat "review", "decline", a
+ * missing or conflicting answer, an HTTP error and a timeout the same way:
+ * do not pay. A check that fails open is theatre.
  *
- * "clear" means: we found nothing in the data we hold. It does NOT mean safe.
- * Absence of evidence is not evidence of safety — keep enforcing your own
- * mandate (per-payment cap, daily cap, payee allowlist) regardless.
+ * Use `reason_code` and `signal_keys` to explain the answer and to route a
+ * review, not to authorise a payment yourself. They are language-independent;
+ * the prose is localised (add `&lang=zh` and it comes back in Chinese).
+ *
+ * An allow means this payee passed the check. It does not approve the whole
+ * payment: keep enforcing your own limits (amount, daily cap, payee allowlist,
+ * network, purpose). Pass the network you will actually pay on.
  *
  * Docs: https://oceanalt.com/en/api-docs   Standard: https://oceanalt.com/en/rap
  * License: MIT
  * ===========================================================================
  */
+import { pathToFileURL } from "node:url";
 
 const BASE = "https://oceanalt.com";
 
-/** One call. Returns a structured verdict plus click-through evidence. */
-async function screen(address, { network = "ethereum", lang = "en" } = {}) {
-  const url = new URL("/api/risk", BASE);
-  url.searchParams.set("addr", address);
+/** One call: allow | review | decline, with reasons and click-through evidence. */
+export async function check(to, { network = "ethereum", lang = "en", timeoutMs = 8000 } = {}) {
+  const url = new URL("/api/decide", BASE);
+  url.searchParams.set("to", to);
   url.searchParams.set("network", network);
   url.searchParams.set("lang", lang);
-  const res = await fetch(url, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`screening failed: HTTP ${res.status}`);
+  const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`check failed: HTTP ${res.status}`);
   return res.json();
 }
 
-/**
- * Turn a verdict into a decision your code can act on.
- * Note the default: anything we did not positively clear is NOT paid.
- * Fail-closed is the whole point — a screening call that fails open is theatre.
- */
-function decide(result, { maxRiskToPay = 30 } = {}) {
-  if (!result) return { pay: false, why: "no screening result — fail closed" };
-  if (result.blocked || result.verdict === "risky") {
-    return { pay: false, why: `flagged: ${(result.signals || [])[0] || result.verdict}` };
-  }
-  if (result.verdict === "caution" || (result.risk ?? 100) > maxRiskToPay) {
-    return { pay: false, why: `risk ${result.risk}/100 above your threshold — send to human review` };
-  }
-  return { pay: true, why: "no risk signal (not the same as safe — enforce your mandate anyway)" };
+/** Continue only on an unambiguous allow. Everything else, including errors, does not. */
+export function shouldPay(result) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return { pay: false, why: "no usable answer — fail closed" };
+  if (result.decision === "allow" && result.allow === true) return { pay: true, why: "allow: this payee passed the check (enforce your own limits too)" };
+  if (result.decision === "allow") return { pay: false, why: "conflicting answer (decision allow, allow not true) — fail closed" };
+  return { pay: false, why: `${result.decision || "no decision"}: ${result.reason_code || "see signal_keys"}` };
 }
 
-// ── demo ────────────────────────────────────────────────────────────────────
-const SAMPLES = [
-  ["0x8589427373D6D84E98730D7795D8f6f8731FDA16", "a sanctioned mixer"],
-  ["0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", "an ordinary address"],
-];
-
-const arg = process.argv[2];
-const targets = arg ? [[arg, "your address"]] : SAMPLES;
-
-for (const [addr, label] of targets) {
-  const r = await screen(addr).catch((e) => { console.error(`  ${e.message}`); return null; });
-  const d = decide(r);
-  console.log(`\n${label}\n  ${addr}`);
-  if (r) {
-    console.log(`  verdict     ${r.verdict}  (risk ${r.risk}/100)`);
-    console.log(`  signal_keys ${JSON.stringify(r.signal_keys || [])}   <- branch on these, not on prose`);
-    if (r.evidence?.length) console.log(`  evidence    ${r.evidence.length} item(s), e.g. ${r.evidence[0].url || r.evidence[0].label}`);
+async function main() {
+  const SAMPLES = [
+    ["0xd90e2f925DA726b50C4Ed8D0Fb90Ad053324F31b", "a known mixer (Tornado Cash Router)", "ethereum"],
+    ["0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", "an ordinary address", "ethereum"],
+  ];
+  const [arg, argNet] = process.argv.slice(2);
+  const targets = arg ? [[arg, "your address", argNet || "ethereum"]] : SAMPLES;
+  console.log("Decision only — no funds moved.");
+  let lastPay = false;
+  for (const [addr, label, network] of targets) {
+    const r = await check(addr, { network }).catch((e) => { console.error(`  ${e.message}`); return null; });
+    const d = shouldPay(r);
+    lastPay = d.pay;
+    console.log(`\n${label}\n  ${addr} (${network})`);
+    if (r && typeof r === "object") {
+      console.log(`  decision    ${r.decision}  (reason_code ${r.reason_code})`);
+      console.log(`  signal_keys ${JSON.stringify(r.signal_keys || [])}   <- explain and route on these, not on prose`);
+      if (r.evidence?.length) console.log(`  evidence    ${r.evidence.length} item(s), e.g. ${r.evidence[0].url || r.evidence[0].label}`);
+    }
+    console.log(`  ACTION      ${d.pay ? "WOULD PAY" : "DO NOT PAY"} — ${d.why}`);
   }
-  console.log(`  DECISION    ${d.pay ? "PAY" : "DO NOT PAY"} — ${d.why}`);
-}
-
-console.log(`
+  console.log(`
 Next steps
   SDK   npm i oceanalt-aml
-  MCP   npx oceanalt-aml-mcp          (Claude / any MCP client calls it natively)
+  MCP   https://oceanalt.com/api/mcp   (remote, no key)  or  npx oceanalt-aml-mcp
   Spec  https://oceanalt.com/en/rap   — and the conformance suite in this repo,
         which you can run against any implementation, including OceanAlt's own.
 `);
+  if (arg) process.exitCode = lastPay ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
