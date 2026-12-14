@@ -33,10 +33,13 @@ import { pathToFileURL } from "node:url";
 const BASE = "https://oceanalt.com";
 
 /** One call: allow | review | decline, with reasons and click-through evidence. */
-export async function check(to, { network = "ethereum", lang = "en", timeoutMs = 8000 } = {}) {
+export async function check(to, { network, lang = "en", timeoutMs = 8000 } = {}) {
   const url = new URL("/api/decide", BASE);
   url.searchParams.set("to", to);
-  url.searchParams.set("network", network);
+  // EVM (0x) addresses exist on many chains, so name the chain you pay on (default ethereum).
+  // TRON, Solana, Bitcoin and XRPL addresses are recognised from their format when no network is given.
+  const net = network || (/^0x/i.test(to) ? "ethereum" : undefined);
+  if (net) url.searchParams.set("network", net);
   url.searchParams.set("lang", lang);
   const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`check failed: HTTP ${res.status}`);
@@ -57,14 +60,14 @@ async function main() {
     ["0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", "an ordinary address", "ethereum"],
   ];
   const [arg, argNet] = process.argv.slice(2);
-  const targets = arg ? [[arg, "your address", argNet || "ethereum"]] : SAMPLES;
+  const targets = arg ? [[arg, "your address", argNet || (/^0x/i.test(arg) ? "ethereum" : undefined)]] : SAMPLES;
   console.log("Decision only — no funds moved.");
   let lastPay = false;
   for (const [addr, label, network] of targets) {
     const r = await check(addr, { network }).catch((e) => { console.error(`  ${e.message}`); return null; });
     const d = shouldPay(r);
     lastPay = d.pay;
-    console.log(`\n${label}\n  ${addr} (${network})`);
+    console.log(`\n${label}\n  ${addr} (${network || "network from address format"})`);
     if (r && typeof r === "object") {
       console.log(`  decision    ${r.decision}  (reason_code ${r.reason_code})`);
       console.log(`  signal_keys ${JSON.stringify(r.signal_keys || [])}   <- explain and route on these, not on prose`);
